@@ -4,6 +4,148 @@ ScenGen is an automated GUI testing framework that uses a **locally-hosted LLM (
 
 ---
 
+## Architecture Diagrams (Mermaid)
+
+### 1. System Architecture
+
+```mermaid
+graph TB
+    subgraph "TestAgent (testbot/core.py)"
+        TM[Memory] --- TA[TestAgent]
+        TA --> Roles
+    end
+
+    subgraph "Agent Roles (testbot/roles/)"
+        OB[Observer<br/>screenshot + widget detection]
+        AD[ActionDecider<br/>LLM reasoning + widget matching]
+        AE[ActionExecutor<br/>ADB command execution]
+        TR[TestRecorder<br/>script + log saving]
+        TS[TestSupervisor<br/>loading/effect/end checks]
+    end
+
+    subgraph "UIED Pipeline (testbot/uied/)"
+        IP[detect_compo/<br/>CV component detection]
+        OCR[detect_text/<br/>PaddleOCR]
+        MG[detect_merge/<br/>compos + text merge]
+        IP --> MG
+        OCR --> MG
+    end
+
+    subgraph "LLM (testbot/llm.py)"
+        LM[LLMChatManager<br/>Ollama llama3:8b]
+        PC[prompt/ templates]
+        LM --- PC
+    end
+
+    subgraph "Device (testbot/device.py)"
+        DM[DeviceManager<br/>ADB wrapper]
+        DV[Android Device]
+    end
+
+    OB --> IP
+    OB --> OCR
+    AD --> LM
+    TS --> LM
+    AE --> DM
+    DM --> DV
+```
+
+### 2. TestAgent State Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> UNINITIALIZED
+    UNINITIALIZED --> INITIALIZED: initialize(app, scenario)
+    INITIALIZED --> OBSERVING
+
+    OBSERVING --> EXECUTING: decide action + match widget
+    EXECUTING --> LOAD_CHECKING: execute ADB command
+
+    LOAD_CHECKING --> EFFECT_CHECKING: not loading
+    LOAD_CHECKING --> LOAD_CHECKING: loading (wait, max 3x)
+
+    EFFECT_CHECKING --> END_CHECKING: valid effect
+    EFFECT_CHECKING --> CORRECTING: invalid effect
+
+    END_CHECKING --> END: scenario complete
+    END_CHECKING --> OBSERVING: more steps needed
+
+    CORRECTING --> EXECUTING: re-decide / re-match
+    CORRECTING --> FAILED: >2 errors
+
+    END --> [*]
+    FAILED --> [*]
+    ERROR --> [*]
+```
+
+### 3. Widget Detection Pipeline (UIED)
+
+```mermaid
+flowchart LR
+    A["Screenshot"] --> B["Component Detection<br/>detect_compo/"]
+    A --> C["Text Detection<br/>detect_text/"]
+
+    subgraph B
+        B1["Binarization"] --> B2["Contour Detection"]
+        B2 --> B3["Filter + Merge"]
+        B3 --> B4["Compo JSON"]
+    end
+
+    subgraph C
+        C1["PaddleOCR"] --> C2["Merge + Filter"]
+        C2 --> C3["OCR JSON"]
+    end
+
+    B4 --> D["Merge<br/>detect_merge/"]
+    C3 --> D
+    D --> E["Unified Element List<br/>(widgets + text + bboxes)"]
+    D --> F["Annotated Image<br/>(numbered widgets)"]
+```
+
+### 4. End-to-End Execution Sequence
+
+```mermaid
+sequenceDiagram
+    participant T as TestAgent
+    participant O as Observer
+    participant U as UIED
+    participant D as Decider
+    participant L as LLM
+    participant E as Executor
+    participant S as Supervisor
+    participant DV as Device
+
+    loop step() loop
+        T->>O: capture + detect widgets
+        O->>U: detect_widgets()
+        U-->>O: elements + bbox image
+        O-->>T: screenshot + elements
+
+        T->>D: decide next action
+        D->>L: prompt + screenshot
+        L-->>D: action JSON
+        D-->>T: confirmed action
+
+        T->>E: execute action
+        E->>DV: ADB command
+        DV-->>E: done
+
+        T->>S: check loading
+        S->>L: is page loading?
+        L-->>S: bool
+
+        T->>S: check effect
+        S->>L: valid change?
+        L-->>S: valid + need_back
+
+        T->>S: check end (if valid)
+        S->>L: scenario complete?
+        L-->>S: bool
+    end
+```
+
+---
+
 ## Table of Contents
 
 - [Architecture Overview](#architecture-overview)
